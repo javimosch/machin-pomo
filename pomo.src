@@ -1,0 +1,213 @@
+// machin-pomo — a terminal Pomodoro timer in machin (MFL).
+// Single native binary, no dependencies.
+//
+// Usage:
+//   pomo                       # defaults: 25 min work, 5 min short, 15 min long, 4 sessions
+//   pomo 30 5 15 4             # custom: work short long interval (minutes)
+//
+// Controls:
+//   p  pause     r  resume     s  skip phase     q  quit
+
+// ---- ANSI helpers (ESC byte 0x1b, built via from_hex) ----
+
+func esc() (s) { s = bytes_str(from_hex("1b")) }
+func home() (s) { s = esc() + "[H" }
+func hide() (s) { s = esc() + "[?25l" }
+func show() (s) { s = esc() + "[?25h" }
+func clr() (s) { s = esc() + "[2J" }
+func col(n) (s) { s = esc() + "[" + str(n) + "m" }
+func rst() (s) { s = esc() + "[0m" }
+func bold() (s) { s = esc() + "[1m" }
+
+// ---- helpers ----
+
+func pad2(n) (s) {
+    if n < 10 { return "0" + str(n) }
+    return str(n)
+}
+
+func fmt_time(secs) (s) {
+    m := secs / 60
+    sec := secs % 60
+    return pad2(m) + ":" + pad2(sec)
+}
+
+func rep(ch, n) (s) {
+    s = ""
+    i := 0
+    while i < n {
+        s = s + ch
+        i = i + 1
+    }
+}
+
+// ---- rendering ----
+
+func render(state, remaining, total, cycle, done, paused, interval) {
+    out := home()
+
+    // ── header ──
+    if state == 0 {
+        out = out + bold() + col(92) + "  >>> POMODORO [" + str(cycle) + "/" + str(interval) + "]" + rst() + "\n"
+    } else if state == 1 {
+        out = out + bold() + col(94) + "  >>> SHORT BREAK" + rst() + "\n"
+    } else {
+        out = out + bold() + col(93) + "  >>> LONG BREAK" + rst() + "\n"
+    }
+    out = out + "  " + rep("=", 28) + "\n\n"
+
+    // ── time display ──
+    ts := fmt_time(remaining)
+    pad := (30 - len(ts)) / 2
+    if pad < 0 { pad = 0 }
+    out = out + "  " + rep(" ", pad) + bold() + col(97) + ts + rst() + "\n\n"
+
+    // ── progress bar ──
+    pct := 0.0
+    if total > 0 {
+        pct = float(total - remaining) * 100.0 / float(total)
+    }
+    bw := 28
+    filled := int(pct * float(bw) / 100.0)
+    if filled > bw { filled = bw }
+    out = out + "  ["
+    out = out + col(42)
+    i := 0
+    while i < filled {
+        out = out + " "
+        i = i + 1
+    }
+    out = out + rst()
+    i = filled
+    while i < bw {
+        out = out + " "
+        i = i + 1
+    }
+    out = out + "]\n\n"
+
+    // ── status line ──
+    if paused {
+        out = out + col(93) + "  ** PAUSED **" + rst() + "\n"
+    } else {
+        out = out + col(92) + "  >> RUNNING" + rst() + "\n"
+    }
+    out = out + col(90) + "  Completed: " + str(done) + " pomodoro"
+    if done != 1 { out = out + "s" }
+    out = out + rst() + "\n\n"
+
+    // ── controls ──
+    out = out + col(90) + "  [p] pause  [r] resume  [s] skip  [q] quit" + rst() + "\n"
+
+    print(out)
+    flush()
+}
+
+// ---- transition logic (shared between natural expiry and skip) ----
+
+func transition(state, done, cycle, interval, work_s, short_s, long_s) (new_state, new_done, new_cycle, new_total) {
+    if state == 0 {
+        new_done = done + 1
+        if new_done % interval == 0 {
+            new_state = 2
+            new_total = long_s
+        } else {
+            new_state = 1
+            new_total = short_s
+        }
+        new_cycle = cycle
+    } else {
+        new_state = 0
+        new_cycle = cycle + 1
+        new_total = work_s
+        new_done = done
+    }
+    return
+}
+
+// ---- main ----
+
+func main() {
+    // defaults
+    work_m := 25
+    short_m := 5
+    long_m := 15
+    interval := 4
+
+    // parse positional args: pomo [work] [short] [long] [interval]
+    a := args()
+    if len(a) > 1 {
+        v := parse_int(a[1])
+        if v > 0 { work_m = v }
+    }
+    if len(a) > 2 {
+        v := parse_int(a[2])
+        if v > 0 { short_m = v }
+    }
+    if len(a) > 3 {
+        v := parse_int(a[3])
+        if v > 0 { long_m = v }
+    }
+    if len(a) > 4 {
+        v := parse_int(a[4])
+        if v > 0 { interval = v }
+    }
+
+    work_s := work_m * 60
+    short_s := short_m * 60
+    long_s := long_m * 60
+
+    raw_mode(1)
+    print(hide() + clr())
+
+    state := 0       // 0=work, 1=short break, 2=long break
+    remaining := work_s
+    total := work_s
+    cycle := 1       // current work session number
+    done := 0        // completed pomodoros
+    paused := false
+    running := true
+
+    while running {
+        // ── phase transition (when remaining hit 0 on previous tick) ──
+        if remaining <= 0 {
+            s, d, c, t := transition(state, done, cycle, interval, work_s, short_s, long_s)
+            state = s
+            done = d
+            cycle = c
+            total = t
+            remaining = total
+        }
+
+        // ── render ──
+        render(state, remaining, total, cycle, done, paused, interval)
+
+        // ── tick ──
+        if paused == false && remaining > 0 {
+            remaining = remaining - 1
+        }
+
+        // ── input ──
+        k := read_key()
+        if k == "q" { running = false }
+        if k == "p" { paused = true }
+        if k == "r" { paused = false }
+        if k == "s" {
+            s, d, c, t := transition(state, done, cycle, interval, work_s, short_s, long_s)
+            state = s
+            done = d
+            cycle = c
+            total = t
+            remaining = total
+            paused = false
+        }
+
+        sleep(1000)
+    }
+
+    raw_mode(0)
+    print(show())
+    print(clr() + home())
+    msg := "Pomodoro session ended. Completed " + str(done) + " pomodoro"
+    if done != 1 { msg = msg + "s" }
+    println(msg + ".")
+}
