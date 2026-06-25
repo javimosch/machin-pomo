@@ -16,6 +16,21 @@ A terminal **Pomodoro timer** written in [machin (MFL)](https://github.com/javim
   [p] pause  [r] resume  [s] skip  [q] quit
 ```
 
+## Install
+
+```bash
+curl -fsSL https://github.com/javimosch/machin-pomo/releases/latest/download/pomo -o pomo && chmod +x pomo
+sudo mv pomo /usr/local/bin/
+```
+
+Or build from source (requires [machin](https://github.com/javimosch/machin) + C compiler):
+
+```bash
+git clone https://github.com/javimosch/machin-pomo.git
+cd machin-pomo
+./build.sh
+```
+
 ## Usage
 
 ```bash
